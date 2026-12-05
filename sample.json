@@ -85,13 +85,13 @@
     "aqi": 132
   },
   "claude": {
-    "fetched_at": "2026-11-06T03:20:00Z",
+    "fetched_at": "2026-11-06T03:30:00Z",
     "five_hour": {
-      "utilization": 41,
+      "utilization": 27,
       "resets_at": "2026-11-06T06:00:00Z"
     },
     "seven_day": {
-      "utilization": 63,
+      "utilization": 61,
       "resets_at": "2026-11-09T02:00:00Z"
     },
     "limits": [

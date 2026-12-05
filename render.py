@@ -90,6 +90,9 @@ class ScaledDraw:
     def rounded_rectangle(self, xy, **kw):
         self._d.rounded_rectangle(self._xy(xy), **self._kw(kw))
 
+    def arc(self, xy, start, end, **kw):
+        self._d.arc(self._xy(xy), start, end, **self._kw(kw))
+
     def mascot(self, name, x, y, size, anchor="lt"):
         """Dán hình PsyDuckky (assets/psyduckky/<name>.png, thang xám + alpha) vừa khung size×size.
         anchor: l/r/m theo ngang + t/b/m theo dọc. Trả về (rộng, cao) logic; (0, 0) nếu thiếu file."""
@@ -977,29 +980,534 @@ def _draw_hero(d, now: datetime) -> int:
     return y + 22
 
 
+# ---------------------------------------------------------------- lịch sử mức dùng (để vẽ biểu đồ)
+# Lưu trong bộ nhớ đệm riêng của GitHub Actions (không nằm trong repo công khai).
+# Chỉ giữ SỐ LIỆU: thời điểm, % phiên 5 giờ, % tuần, giờ đặt lại; với phiên Claude Code chỉ giữ
+# mã băm tên việc + thời điểm (để đếm số phiên mỗi ngày) — không lưu tên hay nội dung việc.
+HIST: dict = {"u": [], "k": {}}
+HIST_DAYS = 8
+
+
+def _iso(t: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat((t or "").replace("Z", "+00:00")).astimezone(TZ)
+    except ValueError:
+        return None
+
+
+def hist_load(path: str | None):
+    global HIST
+    try:
+        h = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+    except (OSError, ValueError):
+        h = {}
+    HIST = {"u": h.get("u") or [], "k": h.get("k") or {}}
+
+
+def hist_update(now: datetime):
+    """Thêm số liệu lần này vào lịch sử (bỏ trùng theo thời điểm lấy số liệu), cắt bớt phần quá cũ."""
+    import hashlib
+    u = CLAUDE_USAGE or {}
+    f, w = u.get("five_hour") or {}, u.get("seven_day") or {}
+    if u.get("fetched_at") and (f.get("utilization") is not None or w.get("utilization") is not None):
+        row = [u["fetched_at"], f.get("utilization"), f.get("resets_at"), w.get("utilization"), w.get("resets_at")]
+        if not HIST["u"] or HIST["u"][-1][0] != row[0]:
+            HIST["u"].append(row)
+    for it in (CLAUDE_TASKS or {}).get("items") or []:
+        if it.get("at"):
+            key = hashlib.sha1((it.get("title") or "").encode()).hexdigest()[:10]
+            HIST["k"][key] = max(HIST["k"].get(key, ""), it["at"])
+    cut = now - timedelta(days=HIST_DAYS)
+    HIST["u"] = sorted((r for r in HIST["u"] if (_iso(r[0]) or cut) > cut), key=lambda r: r[0])
+    HIST["k"] = {k: v for k, v in HIST["k"].items() if (_iso(v) or cut) > cut}
+
+
+def hist_save(path: str | None):
+    if path:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(HIST, separators=(",", ":")), encoding="utf-8")
+
+
+def _points(now: datetime):
+    """→ [(thời điểm, %5h, giờ đặt lại 5h, %tuần, giờ đặt lại tuần)] tới thời điểm now."""
+    out = []
+    for r in HIST["u"]:
+        t = _iso(r[0])
+        if t and t <= now + timedelta(minutes=1):
+            out.append((t, r[1], _iso(r[2]), r[3], _iso(r[4])))
+    return out
+
+
+def _win_key(reset: datetime | None) -> int | None:
+    """Gom các lần đo cùng một phiên 5 giờ: giờ đặt lại làm tròn 10 phút."""
+    return round(reset.timestamp() / 600) if reset else None
+
+
+def _sessions(now: datetime) -> list[dict]:
+    """Các phiên 5 giờ trong lịch sử (cũ → mới): bắt đầu, kết thúc, mức cao nhất."""
+    by = {}
+    for t, f, fr, _, _ in _points(now):
+        k = _win_key(fr)
+        if k is None or f is None:
+            continue
+        s = by.setdefault(k, {"end": fr, "start": fr - timedelta(hours=5), "peak": 0.0, "n": 0})
+        s["peak"] = max(s["peak"], f)
+        s["n"] += 1
+    return [by[k] for k in sorted(by)]
+
+
+def _week_by_day(now: datetime, days: int = 7) -> list[tuple[date, float]]:
+    """% hạn mức tuần dùng thêm trong từng ngày (cộng các bước tăng; khi tuần đặt lại thì tính từ 0)."""
+    inc = {}
+    prev = None
+    for t, _, _, w, _ in _points(now):
+        if w is None:
+            continue
+        if prev is not None:
+            dlt = w - prev if w >= prev else w
+            inc[t.date()] = inc.get(t.date(), 0) + dlt
+        prev = w
+    return [(now.date() - timedelta(days=i), inc.get(now.date() - timedelta(days=i), 0.0)) for i in range(days - 1, -1, -1)]
+
+
+def _tasks_by_day(now: datetime, days: int = 7) -> list[tuple[date, int]]:
+    cnt = {}
+    for v in HIST["k"].values():
+        t = _iso(v)
+        if t:
+            cnt[t.date()] = cnt.get(t.date(), 0) + 1
+    return [(now.date() - timedelta(days=i), cnt.get(now.date() - timedelta(days=i), 0)) for i in range(days - 1, -1, -1)]
+
+
+def _window(now: datetime):
+    """Phiên 5 giờ đang chạy → (bắt đầu, kết thúc) hoặc None."""
+    v = (CLAUDE_USAGE or {}).get("five_hour") or {}
+    end = _iso(v.get("resets_at"))
+    if not end or end <= now or end - now > timedelta(hours=5, minutes=5):
+        return None
+    return end - timedelta(hours=5), end
+
+
+def screen_phase(now: datetime) -> int:
+    """Chặng trong phiên 5 giờ: 0 = đầu (tổng quan), 1 = giữa (nhịp dùng), 2 = cuối (thống kê).
+    Không có phiên đang chạy thì xoay vòng theo đồng hồ, mỗi màn 100 phút."""
+    win = _window(now)
+    if win:
+        e = (now - win[0]) / (win[1] - win[0])
+        return min(2, max(0, int(e * 3)))
+    return int(now.timestamp() // 6000) % 3
+
+
+# ---------------------------------------------------------------- các mảnh vẽ biểu đồ
+SCREEN_NAMES = ("Tổng quan", "Nhịp dùng", "Thống kê")
+
+
+def _dashed(d, p0, p1, fill, width=3, dash=14, gap=10):
+    (x0, y0), (x1, y1) = p0, p1
+    L = ((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5
+    if L == 0:
+        return
+    t = 0.0
+    while t < L:
+        a, b = t / L, min(t + dash, L) / L
+        d.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a), (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)], fill=fill, width=width)
+        t += dash + gap
+
+
+def _fmt_dur(td: timedelta) -> str:
+    m = max(0, int(td.total_seconds() // 60))
+    return f"{m // 60} giờ {m % 60:02d} phút" if m >= 60 else f"{m} phút"
+
+
+def _when(t: datetime, now: datetime) -> str:
+    return f"{t:%H:%M}" if t.date() == now.date() else f"{THU_NGAN[t.weekday()]} {t:%H:%M}"
+
+
+def _phase_strip(d, y, now, phase):
+    """Dải chặng: phiên 5 giờ hiện tại chia 3 chặng, chặng đang hiện tô đen, ▼ = bây giờ."""
+    win = _window(now)
+    fl, fr = font("Bold", 22), font("SemiBold", 22)
+    left = (f"PHIÊN 5 GIỜ · {win[0]:%H:%M} → {win[1]:%H:%M}" if win else "CHƯA CÓ PHIÊN 5 GIỜ ĐANG CHẠY")
+    d.text((MARGIN, y), left, font=fl, fill=BLACK)
+    right = f"MÀN {phase + 1}/3 · {SCREEN_NAMES[phase].upper()}"
+    d.text((W - MARGIN - d.textlength(right, font=fr), y), right, font=fr, fill=DARK)
+    y += 46
+    x0, x1, gap, bh = MARGIN, W - MARGIN, 10, 26
+    sw = (x1 - x0 - 2 * gap) / 3
+    fs = font("SemiBold", 19)
+    for i in range(3):
+        sx = x0 + i * (sw + gap)
+        if i == phase:
+            d.rounded_rectangle([sx, y, sx + sw, y + bh], radius=8, fill=BLACK)
+            col = WHITE
+        else:
+            d.rounded_rectangle([sx, y, sx + sw, y + bh], radius=8, outline=LIGHT, width=2)
+            col = MID
+        if win:
+            a = win[0] + (win[1] - win[0]) * i / 3
+            b = win[0] + (win[1] - win[0]) * (i + 1) / 3
+            cap = f"{i + 1}. {SCREEN_NAMES[i]} · {a:%H:%M}–{b:%H:%M}"
+        else:
+            cap = f"{i + 1}. {SCREEN_NAMES[i]}"
+        d.text((sx + sw / 2, y + bh / 2), fit(d, cap, fs, sw - 12), font=fs, fill=col, anchor="mm")
+    if win:
+        mx = x0 + (x1 - x0) * min(max((now - win[0]) / (win[1] - win[0]), 0), 1)
+        d.polygon([(mx - 11, y - 14), (mx + 11, y - 14), (mx, y - 1)], fill=BLACK)
+    return y + bh + 22
+
+
+def _donut(d, cx, cy, r, pct, title, sub, thick=30):
+    """Vòng đo: vòng nền xám mảnh, phần đã dùng đen dày; số % to ở giữa."""
+    box = [cx - r, cy - r, cx + r, cy + r]
+    d.ellipse([cx - r + thick / 2 - 2, cy - r + thick / 2 - 2, cx + r - thick / 2 + 2, cy + r - thick / 2 + 2],
+              outline=PALE, width=thick - 8)
+    if pct:
+        d.arc(box, -90, -90 + 360 * min(pct, 100) / 100, fill=BLACK, width=thick)
+    for q in range(4):   # vạch 0/25/50/75%
+        import math
+        a = math.radians(-90 + 90 * q)
+        d.line([(cx + (r + 6) * math.cos(a), cy + (r + 6) * math.sin(a)),
+                (cx + (r + 18) * math.cos(a), cy + (r + 18) * math.sin(a))], fill=MID, width=3)
+    txt = "--" if pct is None else f"{round(pct)}%"
+    d.text((cx, cy - 8), txt, font=font("Bold", 58), fill=BLACK, anchor="mm")
+    d.text((cx, cy + 40), title.upper(), font=font("Bold", 18), fill=MID, anchor="mm")
+    fs = font("Medium", 22)
+    for i, ln in enumerate(sub):
+        d.text((cx, cy + r + 34 + i * 30), ln, font=fs, fill=DARK, anchor="mm")
+
+
+def _stat_row(d, y, stats, h=80):
+    """Hàng ô số: [(số, chú thích)], số to đậm trên, chú thích nhỏ dưới, vạch ngăn mảnh."""
+    n = len(stats)
+    cw = (W - 2 * MARGIN) / n
+    fv, fc = font("Bold", 40), font("Regular", 20)
+    for i, (val, cap) in enumerate(stats):
+        x = MARGIN + i * cw
+        if i:
+            d.line([(x, y + 8), (x, y + h - 10)], fill=PALE, width=2)
+        pad = 0 if i == 0 else 18
+        d.text((x + pad, y + 4), fit(d, val, fv, cw - pad - 8), font=fv, fill=BLACK)
+        d.text((x + pad, y + 52), fit(d, cap, fc, cw - pad - 8), font=fc, fill=MID)
+    return y + h
+
+
+def _line_chart(d, x0, y0, x1, y1, series, t0, t1, now, xlabels, pace=True, proj=None, ymax=100):
+    """Biểu đồ đường 0–100%: lưới 25/50/75, đường thật đen dày, nhịp đều (chéo nét đứt xám),
+    dự báo (nét đứt đen) tới cuối kỳ, vạch dọc = bây giờ."""
+    fy = font("Regular", 18)
+    for q in (0, 25, 50, 75, 100):
+        yy = y1 - (y1 - y0) * q / ymax
+        d.line([(x0, yy), (x1, yy)], fill=PALE if q not in (0, 100) else LIGHT, width=2)
+        d.text((x0 - 8, yy), f"{q}", font=fy, fill=MID, anchor="rm")
+    span = (t1 - t0).total_seconds()
+
+    def X(t):
+        return x0 + (x1 - x0) * min(max((t - t0).total_seconds() / span, 0), 1)
+
+    def Y(v):
+        return y1 - (y1 - y0) * min(max(v, 0), ymax) / ymax
+
+    if pace:
+        _dashed(d, (x0, y1), (x1, y0), fill=LIGHT, width=3)
+    nx = X(now)
+    _dashed(d, (nx, y0 - 4), (nx, y1), fill=MID, width=2, dash=6, gap=6)
+    pts = [(X(t), Y(v)) for t, v in series if v is not None and t0 <= t <= t1 + timedelta(minutes=5)]
+    if proj is not None and pts:
+        _dashed(d, pts[-1], (x1, Y(proj)), fill=BLACK, width=4, dash=10, gap=8)
+        d.ellipse([x1 - 7, Y(proj) - 7, x1 + 7, Y(proj) + 7], outline=BLACK, width=3, fill=WHITE)
+    if len(pts) >= 2:
+        d.line(pts, fill=BLACK, width=6)
+    if pts:
+        px, py = pts[-1]
+        d.ellipse([px - 10, py - 10, px + 10, py + 10], fill=BLACK)
+    fx = font("Medium", 19)
+    for t, lab in xlabels:
+        d.text((X(t), y1 + 8), lab, font=fx, fill=MID, anchor="ma")
+    return y1 + 34
+
+
+def _bar_chart(d, x0, y0, x1, y1, bars, fmt=lambda v: f"{round(v)}", vmax=None, hi=None, empty_h=3):
+    """Cột dọc: [(nhãn, giá trị)]. Số trên đầu cột, nhãn dưới chân. hi = chỉ số cột tô đen (còn lại xám đậm)."""
+    n = len(bars)
+    if not n:
+        return y1
+    vmax = vmax or max([v for _, v in bars] + [1])
+    slot = (x1 - x0) / n
+    bw = min(slot * 0.62, 90)
+    fv, fl = font("Bold", 22), font("Medium", 18)
+    d.line([(x0, y1), (x1, y1)], fill=BLACK, width=3)
+    for i, (lab, v) in enumerate(bars):
+        cx = x0 + slot * (i + 0.5)
+        h = (y1 - y0 - 30) * min(v, vmax) / vmax if vmax else 0
+        col = BLACK if hi is None or i == hi else 110
+        if v > 0:
+            d.rounded_rectangle([cx - bw / 2, y1 - max(h, 6), cx + bw / 2, y1], radius=6, fill=col)
+        else:
+            d.line([(cx - bw / 2, y1 - empty_h), (cx + bw / 2, y1 - empty_h)], fill=LIGHT, width=3)
+        d.text((cx, y1 - max(h, 6) - 6), fmt(v), font=fv, fill=BLACK, anchor="mb")
+        for j, ln in enumerate(str(lab).split("\n")):
+            d.text((cx, y1 + 8 + j * 22), ln, font=fl, fill=MID if j else DARK, anchor="ma")
+    return y1 + 8 + 22 * max(len(str(l).split("\n")) for l, _ in bars) + 6
+
+
+def _draw_recent3(d, y, limit, now, results=True):
+    """Tiêu đề 3 phiên Claude Code gần nhất: tên (đậm) · thời gian + dự án · (1 dòng kết quả nếu đủ chỗ)."""
+    items = ((CLAUDE_TASKS or {}).get("items") or [])[:3]
+    right = ""
+    try:
+        ft = _iso((CLAUDE_TASKS or {})["fetched_at"])
+        right = f"SỐ LIỆU CŨ · {ft:%H:%M %d/%m}" if (now - ft).total_seconds() > 7200 else ""
+    except (KeyError, TypeError):
+        pass
+    y = _label(d, y, "3 phiên Claude Code gần nhất", right)
+    if not items:
+        f = font("Regular", 24)
+        aw, _ = d.mascot("astronaut", MARGIN, y, 96)
+        d.text((MARGIN + aw + 20, y + 30), "Chưa có phiên nào được gửi lên từ Mac.", font=f, fill=MID)
+        return y + 110
+    ft_t, fm, fr = font("SemiBold", 27), font("Medium", 20), font("Regular", 22)
+    tx, tw = MARGIN + 52, W - 2 * MARGIN - 52
+    per = 37 + 27 + (30 if results else 0) + 14
+    if results and y + per * len(items) > limit:
+        results, per = False, 37 + 27 + 14
+    for i, it in enumerate(items):
+        if y + per - 14 > limit:
+            break
+        # số thứ tự trong ô tròn
+        d.ellipse([MARGIN, y + 2, MARGIN + 36, y + 38], fill=BLACK if i == 0 else WHITE, outline=BLACK, width=3)
+        d.text((MARGIN + 18, y + 20), str(i + 1), font=font("Bold", 20), fill=WHITE if i == 0 else BLACK, anchor="mm")
+        d.text((tx, y), fit(d, it.get("title") or "(không tên)", ft_t, tw), font=ft_t, fill=BLACK)
+        meta = " · ".join(x for x in (_ago(it.get("at"), now), it.get("project") or "") if x)
+        d.text((tx, y + 37), fit(d, meta, fm, tw), font=fm, fill=MID)
+        if results and it.get("result"):
+            d.text((tx, y + 64), fit(d, it["result"], fr, tw), font=fr, fill=DARK)
+        y += per
+    return y
+
+
+def _usage_numbers(now):
+    u = CLAUDE_USAGE or {}
+    f, w = u.get("five_hour") or {}, u.get("seven_day") or {}
+    return f.get("utilization"), _iso(f.get("resets_at")), w.get("utilization"), _iso(w.get("resets_at"))
+
+
+def _rate5(now):
+    """Tốc độ phiên 5 giờ (%/giờ), dự kiến cuối phiên (%), giờ chạm 100% (hoặc None)."""
+    f, _, _, _ = _usage_numbers(now)
+    win = _window(now)
+    if not win or f is None:
+        return None, None, None
+    el = (now - win[0]).total_seconds() / 3600
+    if el < 0.1:
+        return None, None, None
+    rate = f / el
+    proj = f + rate * (win[1] - now).total_seconds() / 3600
+    hit = now + timedelta(hours=(100 - f) / rate) if rate > 0 and f < 100 and proj >= 100 else None
+    return rate, proj, hit
+
+
+def _rate_week(now):
+    _, _, w, wr = _usage_numbers(now)
+    if w is None or not wr:
+        return None, None
+    el = (now - (wr - timedelta(days=7))).total_seconds() / 86400
+    if el < 0.05:
+        return None, None
+    rate = w / el
+    return rate, w + rate * (wr - now).total_seconds() / 86400
+
+
+def _legend(d, y):
+    """Chú thích biểu đồ đường, canh phải trên dòng nhãn: mẫu nét vẽ thật + chữ."""
+    fz = font("Regular", 20)
+    items = [("thực tế", "solid"), ("dự báo", "dash"), ("nhịp đều", "pace")]
+    x = W - MARGIN
+    for txt, kind in reversed(items):
+        x -= d.textlength(txt, font=fz)
+        d.text((x, y), txt, font=fz, fill=MID)
+        x -= 44
+        ly = y + 13
+        if kind == "solid":
+            d.line([(x, ly), (x + 36, ly)], fill=BLACK, width=6)
+        elif kind == "dash":
+            _dashed(d, (x, ly), (x + 36, ly), fill=BLACK, width=4, dash=10, gap=6)
+        else:
+            _dashed(d, (x, ly), (x + 36, ly), fill=LIGHT, width=3, dash=10, gap=6)
+        x -= 22
+
+
+def _chart_note(d, x0, y0, x1, y1, text):
+    d.text(((x0 + x1) / 2, (y0 + y1) / 2), text, font=font("Medium", 22), fill=MID, anchor="mm")
+
+
+# ---------------------------------------------------------------- 3 màn hình
+def _screen_overview(d, y, now, bottom):
+    """Màn 1 – đầu phiên: 2 vòng đo (5 giờ | tuần) + hàng số + 3 phiên gần nhất."""
+    f, fr, w, wr = _usage_numbers(now)
+    ft, stale = _claude_fetched(CLAUDE_USAGE, now) if CLAUDE_USAGE else (None, False)
+    y = _label(d, y, "Mức sử dụng", (f"SỐ LIỆU CŨ · {ft:%H:%M %d/%m}" if stale else f"số liệu lúc {ft:%H:%M}") if ft else "")
+    r = 100
+    cy = y + r + 20
+    win = _window(now)
+    s5 = [f"đặt lại {_when(fr, now)}", f"còn {_fmt_dur(fr - now)}"] if win else ["chưa bắt đầu phiên"]
+    sw = [f"đặt lại {_when(wr, now)}", f"còn {_fmt_dur(wr - now)}"] if wr and wr > now else [""]
+    _donut(d, W * 0.27, cy, r, f if win else 0, "Phiên 5 giờ", s5)
+    _donut(d, W * 0.73, cy, r, w, "Tuần này", sw)
+    y = cy + r + 34 + 30 * 2 + 4
+    rate, proj, hit = _rate5(now)
+    wrate, wproj = _rate_week(now)
+    fb = _find_fable(CLAUDE_USAGE or {}) or {}
+    done = _tasks_by_day(now, 1)[-1][1]
+    stats = [
+        (f"{rate:.0f}%" if rate is not None else "--", "mỗi giờ (đều: 20%)"),
+        (f"{min(proj, 999):.0f}%" if proj is not None else "--", "dự kiến cuối phiên"),
+        (f"{wrate:.0f}%" if wrate is not None else "--", "mỗi ngày (đều: 14%)"),
+        (f"{round(fb['utilization'])}%" if fb.get("utilization") is not None else str(done or 0),
+         "Fable tuần này" if fb.get("utilization") is not None else "phiên hôm nay"),
+    ]
+    y = _stat_row(d, y, stats) + 16
+    return _draw_recent3(d, y, bottom, now, results=True)
+
+
+def _screen_pace(d, y, now, bottom):
+    """Màn 2 – giữa phiên: biểu đồ đường phiên 5 giờ + nhịp tuần, có đường nhịp đều và dự báo."""
+    f, fr, w, wr = _usage_numbers(now)
+    pts = _points(now)
+    win = _window(now)
+    ft, stale = _claude_fetched(CLAUDE_USAGE, now) if CLAUDE_USAGE else (None, False)
+    # --- phiên 5 giờ
+    y0 = y
+    y = _label(d, y, "Nhịp phiên 5 giờ")
+    _legend(d, y0)
+    cx0, cx1 = MARGIN + 34, W - MARGIN - 6
+    cy0, cy1 = y + 12, y + 200
+    rate, proj, hit = _rate5(now)
+    if win:
+        key = _win_key(win[1])
+        ser = [(win[0], 0)] + [(t, v) for t, v, rr, _, _ in pts if _win_key(rr) == key]
+        if ft and f is not None and (not ser or ser[-1][0] < ft):
+            ser.append((ft, f))
+        labs = [(win[0] + timedelta(hours=h), f"{(win[0] + timedelta(hours=h)):%H:%M}") for h in range(6)]
+        y = _line_chart(d, cx0, cy0, cx1, cy1, ser, win[0], win[1], now, labs, proj=proj)
+    else:
+        _line_chart(d, cx0, cy0, cx1, cy1, [], now - timedelta(hours=5), now, now, [], pace=False)
+        _chart_note(d, cx0, cy0, cx1, cy1, "Chưa có phiên 5 giờ đang chạy")
+        y = cy1 + 34
+    stats = [
+        (f"{round(f)}%" if f is not None and win else "--", "đang dùng"),
+        (f"{rate:.0f}%" if rate is not None else "--", "mỗi giờ (đều: 20%)"),
+        (f"{min(proj, 999):.0f}%" if proj is not None else "--", "dự kiến cuối phiên"),
+        (f"{hit:%H:%M}" if hit else ("không" if proj is not None else "--"), "chạm 100% lúc"),
+    ]
+    y = _stat_row(d, y + 2, stats) + 6
+    # --- tuần
+    y = _label(d, y, "Nhịp tuần · 7 ngày", f"đặt lại {_when(wr, now)}" if wr else "")
+    cy0, cy1 = y + 12, y + 150
+    wrate, wproj = _rate_week(now)
+    if wr:
+        w0 = wr - timedelta(days=7)
+        key = round(wr.timestamp() / 3600)
+        ser = [(w0, 0)] + [(t, v) for t, _, _, v, rr in pts if rr and round(rr.timestamp() / 3600) == key]
+        if ft and w is not None and (not ser or ser[-1][0] < ft):
+            ser.append((ft, w))
+        labs = [(w0 + timedelta(days=i), THU_NGAN[(w0 + timedelta(days=i)).weekday()]) for i in range(0, 8)]
+        y = _line_chart(d, cx0, cy0, cx1, cy1, ser, w0, wr, now, labs, proj=wproj)
+    else:
+        _line_chart(d, cx0, cy0, cx1, cy1, [], now - timedelta(days=7), now, now, [], pace=False)
+        _chart_note(d, cx0, cy0, cx1, cy1, "Chưa có số liệu tuần")
+        y = cy1 + 34
+    left = (wr - now) if wr and wr > now else None
+    room = (100 - w) / (left.total_seconds() / 86400) if left and w is not None and left.total_seconds() > 3600 else None
+    stats = [
+        (f"{round(w)}%" if w is not None else "--", "đã dùng tuần này"),
+        (f"{wrate:.0f}%" if wrate is not None else "--", "mỗi ngày (đều: 14%)"),
+        (f"{min(wproj, 999):.0f}%" if wproj is not None else "--", "dự kiến lúc đặt lại"),
+        (f"{room:.0f}%" if room is not None else "--", "dùng được / ngày"),
+    ]
+    y = _stat_row(d, y + 2, stats) + 6
+    return _draw_recent3(d, y, bottom, now, results=False)
+
+
+def _screen_stats(d, y, now, bottom):
+    """Màn 3 – cuối phiên: cột các phiên 5 giờ gần nhất, % tuần theo ngày, số phiên Claude Code theo ngày."""
+    f, fr, w, wr = _usage_numbers(now)
+    sess = _sessions(now)
+    win = _window(now)
+    if win and f is not None:   # phiên hiện tại theo số liệu mới nhất
+        key = _win_key(win[1])
+        if sess and _win_key(sess[-1]["end"]) == key:
+            sess[-1]["peak"] = max(sess[-1]["peak"], f)
+        else:
+            sess.append({"start": win[0], "end": win[1], "peak": f, "n": 1})
+    sess = sess[-6:]
+    y = _label(d, y, "Các phiên 5 giờ gần nhất · mức cao nhất", f"{len(sess)} phiên" if sess else "")
+    cx0, cx1 = MARGIN + 4, W - MARGIN - 4
+    cy0, cy1 = y + 8, y + 215
+    if sess:
+        bars = []
+        for s in sess:
+            day = "hôm nay" if s["start"].date() == now.date() else THU_NGAN[s["start"].weekday()]
+            bars.append((f"{s['start']:%H:%M}–{s['end']:%H:%M}\n{day}", s["peak"]))
+        cur = len(sess) - 1 if win else None
+        y = _bar_chart(d, cx0, cy0, cx1, cy1, bars, fmt=lambda v: f"{round(v)}%", vmax=100, hi=cur)
+    else:
+        d.line([(cx0, cy1), (cx1, cy1)], fill=BLACK, width=3)
+        _chart_note(d, cx0, cy0, cx1, cy1, "Đang gom số liệu — cột đầy dần qua từng phiên")
+        y = cy1 + 30
+    peaks = [s["peak"] for s in sess]
+    y += 6
+    # 2 biểu đồ cột cạnh nhau: % tuần mỗi ngày | số phiên Claude Code mỗi ngày
+    gap = 50
+    half = (W - 2 * MARGIN - gap) / 2
+    wk = _week_by_day(now)
+    tk = _tasks_by_day(now)
+    lx0, rx0 = MARGIN, MARGIN + half + gap
+    fl = font("Bold", 20)
+    d.text((lx0, y), "% TUẦN DÙNG MỖI NGÀY", font=fl, fill=MID)
+    d.text((rx0, y), "PHIÊN CLAUDE CODE MỖI NGÀY", font=fl, fill=MID)
+    d.line([(MARGIN, y + 34), (W - MARGIN, y + 34)], fill=PALE, width=2)
+    by0, by1 = y + 46, y + 205
+    lab = lambda dd: "nay" if dd == now.date() else THU_NGAN[dd.weekday()]
+    y1 = _bar_chart(d, lx0, by0, lx0 + half, by1, [(lab(dd), v) for dd, v in wk], fmt=lambda v: f"{v:.0f}" if v else "",
+                    hi=len(wk) - 1)
+    _bar_chart(d, rx0, by0, rx0 + half, by1, [(lab(dd), v) for dd, v in tk], fmt=lambda v: str(v) if v else "",
+               hi=len(tk) - 1)
+    y = y1 + 4
+    used7 = sum(v for _, v in wk)
+    days_on = sum(1 for _, v in wk if v > 0)
+    stats = [
+        (f"{max(peaks):.0f}%" if peaks else "--", "phiên 5 giờ cao nhất"),
+        (f"{sum(peaks) / len(peaks):.0f}%" if peaks else "--", "trung bình / phiên"),
+        (f"{used7 / days_on:.0f}%" if days_on else "--", "tuần / ngày có dùng"),
+        (str(sum(v for _, v in tk)), "phiên trong 7 ngày"),
+    ]
+    y = _stat_row(d, y, stats) + 6
+    return _draw_recent3(d, y, bottom, now, results=False)
+
+
 def render_claude_screen(now: datetime) -> Image.Image:
     today = now.date()
     img = Image.new("L", (PW, PH), WHITE)
     d = ScaledDraw(img)
+    phase = int(os.environ.get("DASH_PHASE")) if os.environ.get("DASH_PHASE") else screen_phase(now)
 
-    # ---- đầu trang: PsyDuckky + ngày + lời thoại
+    # ---- đầu trang: PsyDuckky + ngày + lời thoại, rồi dải 3 chặng của phiên 5 giờ
     y = _draw_hero(d, now)
+    y = _phase_strip(d, y - 4, now, phase)
 
-    # ---- mức sử dụng
-    ft, stale = _claude_fetched(CLAUDE_USAGE, now) if CLAUDE_USAGE else (None, False)
-    y = _label(d, y, "Mức sử dụng", f"số liệu lúc {ft:%H:%M}" if ft and not stale else "")
-    y = draw_claude_full(d, y + 4, CLAUDE_USAGE, now, name="Tuần này")
-    y += 12
-
-    # ---- chân trang + danh ngôn (ghim đáy), việc gần đây lấp phần giữa
     footer_y = H - 46
-    q_top = _draw_quote(d, footer_y - 18, today)
-    _draw_tasks(d, y, q_top - 22, now)
+    if phase == 0:   # danh ngôn chỉ ở màn đầu phiên, 2 màn sau dành chỗ cho biểu đồ
+        bottom = _draw_quote(d, footer_y - 18, today) - 20
+        _screen_overview(d, y, now, bottom)
+    elif phase == 1:
+        _screen_pace(d, y, now, footer_y - 12)
+    else:
+        _screen_stats(d, y, now, footer_y - 12)
 
     d.line([(MARGIN, footer_y), (W - MARGIN, footer_y)], fill=LIGHT, width=2)
     fz = font("Regular", 22)
     d.text((MARGIN, footer_y + 10), f"Cập nhật {now:%H:%M %d/%m}", font=fz, fill=MID)
-    tag = "tự làm mới ~15 phút"
+    tag = "đổi màn theo chặng phiên 5 giờ · làm mới ~15 phút"
     d.text((W - MARGIN - d.textlength(tag, font=fz), footer_y + 10), tag, font=fz, fill=MID)
     return img
 
@@ -1183,6 +1691,7 @@ def main():
     ap.add_argument("--sample", help="file JSON dữ liệu mẫu (không gọi Google)")
     ap.add_argument("--layout", help="daydu | lich | claude (mặc định lấy từ DASH_LAYOUT)")
     ap.add_argument("--now", help="giả lập thời điểm, vd 2026-11-03T10:30")
+    ap.add_argument("--hist", help="file lịch sử mức dùng (mặc định lấy từ DASH_HIST); dữ liệu mẫu thì chỉ đọc")
     args = ap.parse_args()
 
     global LAYOUT
@@ -1203,6 +1712,12 @@ def main():
         else:
             events, tasks = fetch_google(now.date())
         weather = fetch_weather()
+    hist_path = args.hist or os.environ.get("DASH_HIST")
+    hist_load(hist_path)
+    if not args.sample:
+        hist_update(now)
+        hist_save(hist_path)
+        print("Lịch sử:", len(HIST["u"]), "lần đo,", len(HIST["k"]), "phiên")
     img = render(events, tasks, now, weather)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

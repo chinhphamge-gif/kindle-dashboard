@@ -41,8 +41,17 @@ jobs:
             unzip -j -o /tmp/inter.zip 'extras/otf/Inter-Regular.otf' 'extras/otf/Inter-Medium.otf' 'extras/otf/Inter-SemiBold.otf' 'extras/otf/Inter-Bold.otf' -d fonts
           fi
           ls -la fonts
+      # Lịch sử mức dùng (chỉ số liệu %, giờ đặt lại, mã băm phiên — không có tên việc) để vẽ biểu đồ.
+      # Giữ trong bộ nhớ đệm của Actions, không nằm trong repo công khai.
+      - name: Lấy lịch sử mức dùng
+        uses: actions/cache/restore@v4
+        with:
+          path: .hist
+          key: usage-hist-${{ github.run_id }}
+          restore-keys: usage-hist-
       - name: Vẽ dashboard
         env:
+          DASH_HIST: .hist/usage.json
           DATA_URL: ${{ secrets.DATA_URL }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
@@ -65,7 +74,20 @@ jobs:
           python render.py --out "_site/${SECRET_PATH:-img}/dashboard.png"
           touch _site/index.html
           # ảnh mẫu (dữ liệu giả) để minh hoạ, ai cũng xem được
-          python render.py --sample sample.json --now "2026-11-06T10:30" --out _site/preview.png
+          python render.py --sample sample.json --hist sample_hist.json --now "2026-11-06T10:30" --out _site/preview.png
+      - name: Lưu lịch sử mức dùng
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .hist
+          key: usage-hist-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Xoá bản lịch sử cũ (giữ 5 bản mới nhất)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh cache list -R "$GITHUB_REPOSITORY" --key usage-hist- --sort created_at --order desc --limit 100 --json id -q '.[5:][].id' \
+            | xargs -r -n1 gh cache delete -R "$GITHUB_REPOSITORY"
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
