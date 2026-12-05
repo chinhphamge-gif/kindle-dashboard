@@ -57,6 +57,15 @@ function doPost(e) {
     props.setProperty('claude_tasks', s);
   }
   delete body.kindle_tasks;
+  // Thống kê token 7 ngày từ nhật ký Claude Code trên Mac (mac/recent_tasks.js stats) → lưu riêng
+  if (body.kindle_stats && typeof body.kindle_stats === 'object') {
+    const st = body.kindle_stats;
+    st.received_at = new Date().toISOString();
+    let s2 = JSON.stringify(st);
+    if (s2.length > 8500) { delete st.hours; s2 = JSON.stringify(st); }
+    if (s2.length <= 8500) props.setProperty('claude_stats', s2);
+  }
+  delete body.kindle_stats;
   // Giữ mọi mục có % sử dụng (five_hour, seven_day, Fable, ...) + danh sách tên mục để dò lỗi
   const keep = { fetched_at: new Date().toISOString(), bucket_keys: Object.keys(body) };
   Object.keys(body).forEach(function (k) {
@@ -120,9 +129,11 @@ function collect_() {
   const props = PropertiesService.getScriptProperties();
   const claudeRaw = props.getProperty('claude_usage');
   const tasksRaw = props.getProperty('claude_tasks');
+  const statsRaw = props.getProperty('claude_stats');
   return { generated: new Date().toISOString(), events: events, tasks: tasks,
            claude: claudeRaw ? JSON.parse(claudeRaw) : null,
-           claude_tasks: tasksRaw ? JSON.parse(tasksRaw) : null };
+           claude_tasks: tasksRaw ? JSON.parse(tasksRaw) : null,
+           claude_stats: statsRaw ? JSON.parse(statsRaw) : null };
 }
 
 /** Bấm Run hàm này trong trình soạn thảo để kiểm tra (xem kết quả ở Execution log). */
