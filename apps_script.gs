@@ -66,6 +66,14 @@ function doPost(e) {
     if (s2.length <= 8500) props.setProperty('claude_stats', s2);
   }
   delete body.kindle_stats;
+  // Hạn mức Gemini (Antigravity CLI, mac/agy_statusline.js) → lưu riêng
+  if (body.kindle_gemini && typeof body.kindle_gemini === 'object') {
+    const g = body.kindle_gemini;
+    g.received_at = new Date().toISOString();
+    const s3 = JSON.stringify(g);
+    if (s3.length <= 8500) props.setProperty('gemini_usage', s3);
+  }
+  delete body.kindle_gemini;
   // Giữ mọi mục có % sử dụng (five_hour, seven_day, Fable, ...) + danh sách tên mục để dò lỗi
   const keep = { fetched_at: new Date().toISOString(), bucket_keys: Object.keys(body) };
   Object.keys(body).forEach(function (k) {
@@ -130,10 +138,12 @@ function collect_() {
   const claudeRaw = props.getProperty('claude_usage');
   const tasksRaw = props.getProperty('claude_tasks');
   const statsRaw = props.getProperty('claude_stats');
+  const gemRaw = props.getProperty('gemini_usage');
   return { generated: new Date().toISOString(), events: events, tasks: tasks,
            claude: claudeRaw ? JSON.parse(claudeRaw) : null,
            claude_tasks: tasksRaw ? JSON.parse(tasksRaw) : null,
-           claude_stats: statsRaw ? JSON.parse(statsRaw) : null };
+           claude_stats: statsRaw ? JSON.parse(statsRaw) : null,
+           gemini: gemRaw ? JSON.parse(gemRaw) : null };
 }
 
 /** Bấm Run hàm này trong trình soạn thảo để kiểm tra (xem kết quả ở Execution log). */

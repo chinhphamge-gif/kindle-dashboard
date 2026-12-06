@@ -40,6 +40,9 @@ case "$TASKS" in \[*) ;; *) log "Không đọc được phiên Claude Code"; TAS
 # Thống kê token 7 ngày từ nhật ký Claude Code trên máy (cập nhật mỗi lần chạy, kể cả khi API mức dùng lỗi)
 STATS="$(osascript -l JavaScript "$DIR/recent_tasks.js" stats "$DIR/.stats_cache.json" 2>>"$LOG")"
 case "$STATS" in \{*) ;; *) log "Không tính được thống kê token"; STATS='null' ;; esac
+# Hạn mức Gemini: agy_statusline.js ghi file này mỗi khi Antigravity CLI (agy) chạy
+GEM="$(cat "$DIR/.gemini_quota.json" 2>/dev/null)"
+case "$GEM" in \{*) ;; *) GEM='null' ;; esac
 
 CODE=""; BODY=""
 TOKEN="$(get_token)" || log "Không đọc được token Claude Code (đã đăng nhập Claude Code chưa?)"
@@ -85,7 +88,7 @@ else
 fi
 
 # gộp mức dùng + danh sách việc thành 1 JSON (Apps Script giữ nguyên mức dùng cũ nếu lần này không lấy được)
-PAYLOAD="$(osascript -l JavaScript -e 'function run(a){var b={};try{b=JSON.parse(a[0])}catch(e){}b.kindle_tasks=JSON.parse(a[1]);try{var s=JSON.parse(a[2]);if(s)b.kindle_stats=s}catch(e){}return JSON.stringify(b)}' "$BODY" "$TASKS" "$STATS" 2>>"$LOG")"
+PAYLOAD="$(osascript -l JavaScript -e 'function run(a){var b={};try{b=JSON.parse(a[0])}catch(e){}b.kindle_tasks=JSON.parse(a[1]);try{var s=JSON.parse(a[2]);if(s)b.kindle_stats=s}catch(e){}try{var g=JSON.parse(a[3]);if(g)b.kindle_gemini=g}catch(e){}return JSON.stringify(b)}' "$BODY" "$TASKS" "$STATS" "$GEM" 2>>"$LOG")"
 [ -n "$PAYLOAD" ] || { log "Không gộp được dữ liệu"; exit 1; }
 
 post() { curl -s -L -m 40 -H 'Content-Type: application/json' --data "$PAYLOAD" "$DATA_URL"; }
@@ -93,6 +96,6 @@ POST="$(post)"
 case "$POST" in *'"ok":true'*) ;; *) sleep 20; POST="$(post)" ;; esac      # lỗi mạng thoáng qua → thử lại 1 lần
 NT="$(printf '%s' "$TASKS" | grep -o '"title"' | wc -l | tr -d ' ')"
 case "$POST" in
-  *'"ok":true'*) log "OK (mức dùng: HTTP $CODE, $NT việc, thống kê: $([ "$STATS" = null ] && echo không || echo có)) $(echo "$BODY" | tr -d '\n' | cut -c1-120)" ;;
+  *'"ok":true'*) log "OK (mức dùng: HTTP $CODE, $NT việc, thống kê: $([ "$STATS" = null ] && echo không || echo có), Gemini: $([ "$GEM" = null ] && echo chưa || echo có)) $(echo "$BODY" | tr -d '\n' | cut -c1-120)" ;;
   *) log "Gửi lên Apps Script lỗi: $(echo "$POST" | cut -c1-160)" ;;
 esac

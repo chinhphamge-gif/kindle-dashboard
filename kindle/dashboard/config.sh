@@ -5,7 +5,10 @@
 IMAGE_URL="https://USERNAME.github.io/kindle-dashboard/SECRET_PATH/dashboard.png"
 
 # Bao nhiêu phút làm mới một lần ban ngày (tối thiểu 5)
-INTERVAL_MIN=10
+INTERVAL_MIN=60
+
+# Làm mới mỗi giờ thì dậy đúng phút thứ ALIGN_MIN (ảnh trên GitHub được vẽ lúc ~xx:57)
+ALIGN_MIN=5
 
 # Ban đêm làm mới thưa hơn để tiết kiệm pin (giờ theo đồng hồ Kindle, 0–23).
 # Đặt NIGHT_START=NIGHT_END để tắt chế độ này.

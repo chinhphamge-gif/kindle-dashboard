@@ -106,7 +106,8 @@ jobs:
         uses: actions/deploy-pages@v4
 
   # Lịch cron của GitHub hay trễ hàng giờ, nên mỗi lượt tự hẹn lượt kế tiếp:
-  # chờ ~5 phút (ban đêm 0–8h giờ VN: chờ tới 4h hoặc 8h) rồi gọi lại chính workflow này.
+  # làm mới mỗi giờ: chờ tới phút 57 của giờ kế tiếp (ảnh xong trước xx:00, Kindle dậy lúc xx:05);
+  # ban đêm 0–8h giờ VN: chờ tới 4h hoặc 8h. Rồi gọi lại chính workflow này.
   # Lượt mới (kể cả do cron/push) sẽ huỷ lượt đang chờ cũ, nên luôn chỉ có một chuỗi.
   hen-luot-ke-tiep:
     needs: build
@@ -126,7 +127,9 @@ jobs:
             if [ "$h" -lt 4 ]; then next=4; else next=8; fi
             s=$(( (next - h) * 3600 - m * 60 ))
           else
-            s=300
+            sec=$(TZ=Asia/Ho_Chi_Minh date +%-S)
+            s=$(( ( (57 - m + 60) % 60 ) * 60 - sec ))
+            [ "$s" -lt 600 ] && s=$(( s + 3600 ))
           fi
           echo "Chờ ${s}s"
           sleep "$s"

@@ -120,7 +120,7 @@ sleep_secs() {
       # ngủ tới giờ NIGHT_END (tính theo giờ tròn)
       left=$(( (ne - h + 24) % 24 ))
       [ $left -eq 0 ] && left=24
-      until_end=$(( left * 3600 - $(date +%M | sed 's/^0//;s/^$/0/') * 60 ))
+      until_end=$(( left * 3600 - $(date +%M | sed 's/^0//;s/^$/0/') * 60 + ${ALIGN_MIN:-0} * 60 ))
       # NIGHT_INTERVAL_MIN > 0: ban đêm vẫn dậy làm mới mỗi N phút (không quá giờ NIGHT_END)
       nim=${NIGHT_INTERVAL_MIN:-0}
       if [ "$nim" -ge 5 ] 2>/dev/null && [ $(( nim * 60 )) -lt $until_end ]; then
@@ -130,6 +130,14 @@ sleep_secs() {
       fi
       return
     fi
+  fi
+  # làm mới mỗi giờ: dậy đúng phút ALIGN_MIN của giờ kế tiếp (khớp lúc ảnh mới được vẽ)
+  if [ "$mins" -eq 60 ] && [ -n "$ALIGN_MIN" ]; then
+    m=$(date +%M | sed 's/^0//'); m=${m:-0}; sc=$(date +%S | sed 's/^0//'); sc=${sc:-0}
+    s=$(( ( (60 + ALIGN_MIN - m) % 60 ) * 60 - sc ))
+    [ $s -lt 300 ] && s=$(( s + 3600 ))
+    echo $s
+    return
   fi
   echo $(( mins * 60 ))
 }

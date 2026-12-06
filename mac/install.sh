@@ -8,7 +8,7 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 DIR="$HOME/kindle-dashboard-mac"
 mkdir -p "$DIR"
 if [ "$SRC" != "$DIR" ]; then
-  cp "$SRC/claude_usage.sh" "$SRC/recent_tasks.js" "$SRC/install.sh" "$DIR/"
+  cp "$SRC/claude_usage.sh" "$SRC/recent_tasks.js" "$SRC/agy_statusline.js" "$SRC/install.sh" "$DIR/"
 fi
 chmod +x "$DIR/claude_usage.sh"
 
@@ -35,6 +35,32 @@ cat > "$PLIST" <<EOF
 EOF
 launchctl unload "$PLIST" 2>/dev/null || true
 launchctl load "$PLIST"
+
+# Hạn mức Gemini: khai báo agy_statusline.js làm lệnh thanh trạng thái của Antigravity CLI (agy).
+# Sao lưu settings.json một lần (settings.json.truoc-kindle); không ghi đè lệnh thanh trạng thái khác nếu đã có.
+AGY_DIR="$HOME/.gemini/antigravity-cli"
+if [ -d "$AGY_DIR" ]; then
+  AGY_SET="$AGY_DIR/settings.json"
+  [ -f "$AGY_SET" ] && [ ! -f "$AGY_SET.truoc-kindle" ] && cp "$AGY_SET" "$AGY_SET.truoc-kindle"
+  osascript -l JavaScript -e '
+    ObjC.import("Foundation");
+    function run(a) {
+      var p = a[0], cmd = a[1], j = {};
+      var s = $.NSString.stringWithContentsOfFileEncodingError(p, $.NSUTF8StringEncoding, null);
+      if (s && ObjC.unwrap(s).trim()) {
+        try { j = JSON.parse(ObjC.unwrap(s)); } catch (e) { return "settings.json không phải JSON thuần — tự thêm statusLine theo README"; }
+      }
+      var cur = j.statusLine;
+      if (cur && typeof cur === "object" && cur.command && cur.command.indexOf("agy_statusline.js") === -1)
+        return "agy đã có lệnh thanh trạng thái khác — giữ nguyên, không thêm";
+      j.statusLine = { type: "command", command: cmd, stack_with_default: true, enabled: true };
+      $.NSString.alloc.initWithUTF8String(JSON.stringify(j, null, 2))
+        .writeToFileAtomicallyEncodingError(p, true, $.NSUTF8StringEncoding, null);
+      return "Đã khai báo thanh trạng thái agy → hạn mức Gemini lên Kindle (mở agy một lần để có số liệu)";
+    }' "$AGY_SET" "osascript -l JavaScript $DIR/agy_statusline.js"
+else
+  echo "Chưa thấy Antigravity CLI (~/.gemini/antigravity-cli) — bỏ qua phần Gemini"
+fi
 
 # Giữ Mac không tự ngủ khi để không (màn hình vẫn tắt bình thường) để mức dùng cập nhật đều 10 phút/lần.
 # Tắt: bash install.sh --cho-ngu
