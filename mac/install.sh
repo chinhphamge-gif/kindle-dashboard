@@ -47,8 +47,9 @@ if [ -d "$AGY_DIR" ]; then
     function run(a) {
       var p = a[0], cmd = a[1], j = {};
       var s = $.NSString.stringWithContentsOfFileEncodingError(p, $.NSUTF8StringEncoding, null);
-      if (s && ObjC.unwrap(s).trim()) {
-        try { j = JSON.parse(ObjC.unwrap(s)); } catch (e) { return "settings.json không phải JSON thuần — tự thêm statusLine theo README"; }
+      var t = s ? ObjC.unwrap(s) : undefined;
+      if (typeof t === "string" && t.trim()) {
+        try { j = JSON.parse(t); } catch (e) { return "settings.json không phải JSON thuần — tự thêm statusLine theo README"; }
       }
       var cur = j.statusLine;
       if (cur && typeof cur === "object" && cur.command && cur.command.indexOf("agy_statusline.js") === -1)
