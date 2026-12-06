@@ -160,7 +160,7 @@ Hầu hết tuỳ chỉnh nằm trong file `.github/workflows/update.yml` trên 
 
 ## Phần 5: Mức dùng Claude + việc gần đây (Claude Code)
 
-Bố cục mặc định (`claude`) gồm: **mức dùng Claude** (Tuần này cỡ lớn, Phiên 5 giờ, Fable) · **việc gần đây**: 3–5 phiên Claude Code mới nhất, mỗi phiên một dòng tên việc + 1–2 dòng tóm tắt kết quả · **danh ngôn hôm nay** (đổi mỗi ngày). Dữ liệu do một chiếc Mac luôn bật gửi lên 10 phút/lần.
+Bố cục mặc định (`claude`) gồm: **mức dùng Claude** (Tuần này cỡ lớn, Phiên 5 giờ, Fable) · **việc gần đây**: 3–5 phiên Claude Code mới nhất, mỗi phiên một dòng tên việc + 1–2 dòng tóm tắt kết quả · **danh ngôn hôm nay** (đổi mỗi ngày). Dữ liệu do Mac gửi lên 30 phút/lần khi máy đang thức (ngủ thì gửi bù ngay khi thức dậy).
 
 > Mức dùng lấy qua một địa chỉ nội bộ chưa công bố của Claude, có thể ngừng hoạt động bất cứ lúc nào.
 > "Việc gần đây" chỉ gồm các phiên **Claude Code trên chiếc Mac đó** (đọc từ `~/.claude/projects`), không gồm cuộc trò chuyện trên claude.ai hay ứng dụng Claude.

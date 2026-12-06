@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cài job lấy mức dùng Claude trên Mac mini: chạy 10 phút/lần bằng launchd.
+# Cài job lấy mức dùng Claude trên Mac mini: chạy 30 phút/lần bằng launchd (Mac ngủ thì chờ tới khi thức).
 # Cách dùng:  bash install.sh
 set -e
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -28,7 +28,7 @@ cat > "$PLIST" <<EOF
 <dict>
   <key>Label</key><string>com.kindledashboard.claude-usage</string>
   <key>ProgramArguments</key><array><string>/bin/bash</string><string>$DIR/claude_usage.sh</string></array>
-  <key>StartInterval</key><integer>600</integer>
+  <key>StartInterval</key><integer>1800</integer>
   <key>RunAtLoad</key><true/>
 </dict>
 </plist>
@@ -63,7 +63,7 @@ else
 fi
 
 # Mặc định KHÔNG giữ Mac thức: Mac ngủ thì ngừng gửi, thức dậy là launchd tự chạy lại và cập nhật ngay.
-# Muốn giữ Mac thức (cập nhật đều 10 phút/lần): bash install.sh --giu-thuc
+# Muốn giữ Mac thức (cập nhật đều 30 phút/lần): bash install.sh --giu-thuc
 AWAKE="$HOME/Library/LaunchAgents/com.kindledashboard.awake.plist"
 if [ "$1" != "--giu-thuc" ]; then
   if [ -f "$AWAKE" ]; then

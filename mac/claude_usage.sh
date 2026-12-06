@@ -1,7 +1,7 @@
 #!/bin/bash
 # Lấy mức dùng Claude (phiên 5 giờ + giới hạn tuần + Fable) và các phiên Claude Code gần đây,
 # rồi gửi lên Apps Script để dashboard Kindle hiển thị.
-# Chạy trên Mac mini (đã cài và đăng nhập Claude Code), launchd gọi 10 phút/lần.
+# Chạy trên Mac mini (đã cài và đăng nhập Claude Code), launchd gọi 30 phút/lần (Mac ngủ thì chạy khi thức dậy).
 # Lưu ý: endpoint này là endpoint nội bộ Claude Code dùng, chưa được Anthropic công bố — có thể đổi bất cứ lúc nào.
 
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$HOME/.npm-global/bin:/usr/bin:/bin"
@@ -10,6 +10,13 @@ LOG="$DIR/claude_usage.log"
 URL_FILE="$HOME/.kindle-dashboard-url"   # chứa DATA_URL (link Web app + ?token=...), chmod 600
 STAMP="$DIR/.last_refresh"
 BACKOFF="$DIR/.usage_backoff"     # bị 429 thì tạm ngừng gọi mức dùng một thời gian
+
+# Gửi tối đa 30 phút/lần: lịch launchd cũ (10 phút) vẫn gọi thì tự bỏ qua; KINDLE_FORCE=1 để chạy ngay
+LAST_RUN="$DIR/.last_run"
+if [ -z "$KINDLE_FORCE" ] && [ -f "$LAST_RUN" ] && [ $(( $(date +%s) - $(stat -f %m "$LAST_RUN") )) -lt 1740 ]; then
+  exit 0
+fi
+touch "$LAST_RUN"
 
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; tail -n 500 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"; }
 
