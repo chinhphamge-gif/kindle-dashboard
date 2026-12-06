@@ -62,13 +62,15 @@ else
   echo "Chưa thấy Antigravity CLI (~/.gemini/antigravity-cli) — bỏ qua phần Gemini"
 fi
 
-# Giữ Mac không tự ngủ khi để không (màn hình vẫn tắt bình thường) để mức dùng cập nhật đều 10 phút/lần.
-# Tắt: bash install.sh --cho-ngu
+# Mặc định KHÔNG giữ Mac thức: Mac ngủ thì ngừng gửi, thức dậy là launchd tự chạy lại và cập nhật ngay.
+# Muốn giữ Mac thức (cập nhật đều 10 phút/lần): bash install.sh --giu-thuc
 AWAKE="$HOME/Library/LaunchAgents/com.kindledashboard.awake.plist"
-if [ "$1" = "--cho-ngu" ]; then
-  launchctl unload "$AWAKE" 2>/dev/null || true
-  rm -f "$AWAKE"
-  echo "Đã bỏ chế độ giữ Mac thức."
+if [ "$1" != "--giu-thuc" ]; then
+  if [ -f "$AWAKE" ]; then
+    launchctl unload "$AWAKE" 2>/dev/null || true
+    rm -f "$AWAKE"
+    echo "Đã gỡ chế độ giữ Mac thức."
+  fi
 else
   cat > "$AWAKE" <<PLIST_AWAKE
 <?xml version="1.0" encoding="UTF-8"?>
@@ -84,7 +86,7 @@ else
 PLIST_AWAKE
   launchctl unload "$AWAKE" 2>/dev/null || true
   launchctl load "$AWAKE"
-  echo "Đã bật giữ Mac thức (caffeinate -i). Tắt bằng: bash install.sh --cho-ngu"
+  echo "Đã bật giữ Mac thức (caffeinate -i). Tắt bằng: bash install.sh"
 fi
 echo "Đã cài. Chạy thử ngay:"
 bash "$DIR/claude_usage.sh" || true
